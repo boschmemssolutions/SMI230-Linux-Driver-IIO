@@ -4,7 +4,7 @@
  * redistributing this file, you may do so under either license.
  *
  * GPL LICENSE
- * Copyright (c) 2023 Robert Bosch GmbH. All rights reserved.
+ * Copyright (c) 2023,2025,2026 Robert Bosch GmbH. All rights reserved.
  *
  * This file is free software licensed under the terms of version 2
  * of the GNU General Public License, available from the file LICENSE-GPL
@@ -77,14 +77,14 @@ static int smi230acc_i2c_probe(struct i2c_client *i2c,
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
 static void smi230acc_i2c_remove(struct i2c_client *i2c)
 {
-	struct device *dev = &i2c->dev;
-	smi230acc_core_remove(dev);
+	struct iio_dev *indio_dev = i2c_get_clientdata(i2c);
+	smi230acc_core_remove(indio_dev);
 }
 #else
 static int smi230acc_i2c_remove(struct i2c_client *i2c)
 {
-	struct device *dev = &i2c->dev;
-	return smi230acc_core_remove(dev);
+	struct iio_dev *indio_dev = i2c_get_clientdata(i2c);
+	return smi230acc_core_remove(indio_dev);
 }
 #endif
 
@@ -152,14 +152,14 @@ static int smi230gyro_i2c_probe(struct i2c_client *i2c,
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
 static void smi230gyro_i2c_remove(struct i2c_client *i2c)
 {
-	struct device *dev = &i2c->dev;
-	smi230gyro_core_remove(dev);
+	struct iio_dev *indio_dev = i2c_get_clientdata(i2c);
+	smi230gyro_core_remove(indio_dev);
 }
 #else
 static int smi230gyro_i2c_remove(struct i2c_client *i2c)
 {
-	struct device *dev = &i2c->dev;
-	return smi230gyro_core_remove(dev);
+	struct iio_dev *indio_dev = i2c_get_clientdata(i2c);
+	return smi230gyro_core_remove(indio_dev);
 }
 #endif
 

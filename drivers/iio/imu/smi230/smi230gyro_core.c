@@ -4,7 +4,7 @@
  * redistributing this file, you may do so under either license.
  *
  * GPL LICENSE
- * Copyright (c) 2023 Robert Bosch GmbH. All rights reserved.
+ * Copyright (c) 2023,2025,2026 Robert Bosch GmbH. All rights reserved.
  *
  * This file is free software licensed under the terms of version 2
  * of the GNU General Public License, available from the file LICENSE-GPL
@@ -63,17 +63,27 @@
 
 #include "smi230.h"
 
-#define SMI230GYRO_DATA_CHANNEL(_type, _axis, _index)                      \
-	{                                                                  \
-		.type = _type, .modified = 1, .channel2 = IIO_MOD_##_axis, \
-		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW),              \
-		.scan_index = _index,                                      \
-		.scan_type = {                                             \
-			.sign = 's',                                       \
-			.realbits = 16,                                    \
-			.storagebits = 16,                                 \
-			.endianness = IIO_LE,                              \
-		},                                                         \
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 19, 0)
+#define iio_device_get_current_mode(indio_dev) (indio_dev)->currentmode
+#endif
+
+#define SMI230GYRO_DATA_CHANNEL(_type, _axis, _index)                          \
+	{                                                                      \
+		.type = _type, .modified = 1, .channel2 = IIO_MOD_##_axis,     \
+		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW),                  \
+		.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE) |         \
+					    BIT(IIO_CHAN_INFO_ENABLE) |        \
+					    BIT(IIO_CHAN_INFO_SAMP_FREQ),      \
+		.info_mask_shared_by_type_available =                          \
+			BIT(IIO_CHAN_INFO_ENABLE) | BIT(IIO_CHAN_INFO_SCALE) | \
+			BIT(IIO_CHAN_INFO_SAMP_FREQ),                          \
+		.scan_index = _index,                                          \
+		.scan_type = {                                                 \
+			.sign = 's',                                           \
+			.realbits = 16,                                        \
+			.storagebits = 16,                                     \
+			.endianness = IIO_LE,                                  \
+		},                                                             \
 	}
 
 static const struct iio_chan_spec smi230gyro_channels[] = {
@@ -124,37 +134,6 @@ static int smi230_gyro_get_data(const struct smi230gyro_data *data,
 	return 0;
 }
 
-static int smi230gyro_read_raw(struct iio_dev *indio_dev,
-			       struct iio_chan_spec const *chan, int *val,
-			       int *val2, long mask)
-{
-	int ret;
-	struct smi230gyro_data *data = iio_priv(indio_dev);
-	struct smi230_sensor_data gyro_val;
-
-	switch (mask) {
-	case IIO_CHAN_INFO_RAW:
-		if (chan->type == IIO_ANGL_VEL) {
-			ret = smi230_gyro_get_data(data, &gyro_val);
-			if (ret)
-				return ret;
-			switch (chan->channel2) {
-			case IIO_MOD_X:
-				*val = gyro_val.x;
-				break;
-			case IIO_MOD_Y:
-				*val = gyro_val.y;
-				break;
-			case IIO_MOD_Z:
-				*val = gyro_val.z;
-				break;
-			}
-		}
-		return IIO_VAL_INT;
-	}
-	return 0;
-}
-
 static int smi230gyro_set_bw(struct smi230gyro_data *data, u8 bw)
 {
 	int ret;
@@ -163,6 +142,8 @@ static int smi230gyro_set_bw(struct smi230gyro_data *data, u8 bw)
 			   data->cfg.bw_odr.value);
 	if (ret)
 		return ret;
+
+	msleep(SMI230_GYRO_ODR_CHANGE_CONFIG_DELAY);
 	return 0;
 }
 
@@ -203,12 +184,55 @@ static ssize_t bw_odr_show(struct device *dev, struct device_attribute *attr,
 	return 0;
 }
 
+static ssize_t smi230gyro_get_sampling_frequency(struct smi230gyro_data *data,
+						 int *val, int *val2)
+{
+	int ret;
+	ret = regmap_read(data->regmap, SMI230_GYRO_BANDWIDTH_REG,
+			  &(data->cfg.bw_odr.value));
+	if (ret)
+		return ret;
+
+	switch (data->cfg.bw_odr.fields.bw) {
+	case SMI230_GYRO_BW_523_ODR_2000_HZ:
+		*val = 2001;
+		break;
+	case SMI230_GYRO_BW_230_ODR_2000_HZ:
+		*val = 2000;
+		break;
+	case SMI230_GYRO_BW_116_ODR_1000_HZ:
+		*val = 1000;
+		break;
+	case SMI230_GYRO_BW_47_ODR_400_HZ:
+		*val = 400;
+		break;
+	case SMI230_GYRO_BW_23_ODR_200_HZ:
+		*val = 200;
+		break;
+	case SMI230_GYRO_BW_12_ODR_100_HZ:
+		*val = 100;
+		break;
+	case SMI230_GYRO_BW_64_ODR_200_HZ:
+		*val = 201;
+		break;
+	case SMI230_GYRO_BW_32_ODR_100_HZ:
+		*val = 101;
+		break;
+	default:
+		return -EINVAL;
+	}
+	return 0;
+}
+
 static ssize_t bw_odr_store(struct device *dev, struct device_attribute *attr,
 			    const char *buf, size_t count)
 {
 	int ret;
 	struct iio_dev *indio_dev = dev_to_iio_dev(dev);
 	struct smi230gyro_data *data = iio_priv(indio_dev);
+
+	if (iio_buffer_enabled(indio_dev))
+		return -1;
 
 	if (strncmp(buf, "bw523_odr2000", 13) == 0)
 		data->cfg.bw_odr.fields.bw = SMI230_GYRO_BW_523_ODR_2000_HZ;
@@ -235,6 +259,39 @@ static ssize_t bw_odr_store(struct device *dev, struct device_attribute *attr,
 
 	return count;
 }
+
+static ssize_t smi230gyro_set_sampling_frequency(struct smi230gyro_data *data,
+						 int val, int val2)
+{
+	int ret;
+
+	if (val == 100)
+		data->cfg.bw_odr.fields.bw = SMI230_GYRO_BW_12_ODR_100_HZ;
+	else if (val == 200)
+		data->cfg.bw_odr.fields.bw = SMI230_GYRO_BW_23_ODR_200_HZ;
+	else if (val == 400)
+		data->cfg.bw_odr.fields.bw = SMI230_GYRO_BW_47_ODR_400_HZ;
+	else if (val == 1000)
+		data->cfg.bw_odr.fields.bw = SMI230_GYRO_BW_116_ODR_1000_HZ;
+	else if (val == 2000)
+		data->cfg.bw_odr.fields.bw = SMI230_GYRO_BW_230_ODR_2000_HZ;
+	else if (val == 2001)
+		data->cfg.bw_odr.fields.bw = SMI230_GYRO_BW_523_ODR_2000_HZ;
+	else if (val == 101)
+		data->cfg.bw_odr.fields.bw = SMI230_GYRO_BW_32_ODR_100_HZ;
+	else if (val == 201)
+		data->cfg.bw_odr.fields.bw = SMI230_GYRO_BW_64_ODR_200_HZ;
+	else {
+		dev_info(data->dev, "GYRO write_odr: val2=%d out of range\n",
+			 val2);
+		return -EINVAL;
+	}
+	ret = smi230gyro_set_bw(data, data->cfg.bw_odr.fields.bw);
+	if (ret)
+		return ret;
+	return 0;
+}
+
 #endif
 
 static ssize_t pwr_show(struct device *dev, struct device_attribute *attr,
@@ -258,6 +315,32 @@ static ssize_t pwr_show(struct device *dev, struct device_attribute *attr,
 		return sprintf(buf, "deep_suspend\n");
 	default:
 		return sprintf(buf, "error\n");
+	}
+
+	return 0;
+}
+
+static int smi230gyro_get_enable(struct smi230gyro_data *data, int *val)
+{
+	int ret;
+
+	ret = regmap_read(data->regmap, SMI230_GYRO_LPM1_REG,
+			  &(data->cfg.pwr_ctrl.value));
+	if (ret)
+		return ret;
+
+	switch (data->cfg.pwr_ctrl.fields.pwr) {
+	case SMI230_GYRO_PM_NORMAL:
+		*val = 1;
+		break;
+	case SMI230_GYRO_PM_SUSPEND:
+		*val = 0;
+		break;
+	case SMI230_GYRO_PM_DEEP_SUSPEND:
+		*val = 2;
+		break;
+	default:
+		return -EINVAL;
 	}
 
 	return 0;
@@ -295,6 +378,21 @@ static ssize_t pwr_store(struct device *dev, struct device_attribute *attr,
 	if (ret)
 		return ret;
 	return count;
+}
+
+static int smi230gyro_set_enable(struct smi230gyro_data *data, int enable_val)
+{
+	switch (enable_val) {
+	case 0:
+		return smi230gyro_set_power(data, SMI230_GYRO_PM_SUSPEND);
+	case 1:
+		return smi230gyro_set_power(data, SMI230_GYRO_PM_NORMAL);
+	case 2:
+		return smi230gyro_set_power(data, SMI230_GYRO_PM_DEEP_SUSPEND);
+	default:
+		return -EINVAL;
+	}
+	return 0;
 }
 
 static ssize_t range_show(struct device *dev, struct device_attribute *attr,
@@ -421,6 +519,21 @@ static ssize_t fifo_wm_frame_store(struct device *dev,
 	return count;
 }
 
+static int smi230gyro_hwfifo_set_watermark(struct iio_dev *indio_dev,
+					   unsigned int val)
+{
+	struct smi230gyro_data *data = iio_priv(indio_dev);
+
+	// to avoid CTS timeout
+	while (val > SMI230_GYRO_MAX_FIFO_FRAME)
+		val = (val + 1) / 2;
+
+	if (val <= 0)
+		val = 1;
+
+	return smi230gyro_set_fifo_wm(data, val);
+}
+
 static ssize_t reg_dump_show(struct device *dev, struct device_attribute *attr,
 			     char *buf)
 {
@@ -474,14 +587,268 @@ static ssize_t self_test_show(struct device *dev, struct device_attribute *attr,
 	else
 		return snprintf(buf, PAGE_SIZE, "gyro self test success\n");
 }
+
+static ssize_t timer_enable_show(struct device *dev,
+				 struct device_attribute *attr, char *buf)
+{
+	struct iio_dev *indio_dev = dev_to_iio_dev(dev);
+	struct smi230gyro_data *data = iio_priv(indio_dev);
+	return sprintf(buf, "%u\n", data->timer_enable ? 1 : 0);
+}
+
+static ssize_t timer_enable_store(struct device *dev,
+				  struct device_attribute *attr,
+				  const char *buf, size_t len)
+{
+	struct iio_dev *indio_dev = dev_to_iio_dev(dev);
+	struct smi230gyro_data *data = iio_priv(indio_dev);
+	unsigned long val;
+
+	if (kstrtoul(buf, 10, &val))
+		return -EINVAL;
+
+	if (val == 1) {
+		/* START TIMER */
+		data->timer_enable = true;
+		hrtimer_start(&data->timer, data->timer_period,
+			      HRTIMER_MODE_REL);
+	} else if (val == 0) {
+		/* STOP TIMER */
+		data->timer_enable = false;
+		hrtimer_cancel(&data->timer);
+	} else {
+		return -EINVAL;
+	}
+
+	return len;
+}
+
+static ssize_t timer_period_show(struct device *dev,
+				 struct device_attribute *attr, char *buf)
+{
+	struct iio_dev *indio_dev = dev_to_iio_dev(dev);
+	struct smi230gyro_data *data = iio_priv(indio_dev);
+
+	return sprintf(buf, "%lld ns\n", data->timer_period);
+}
+
+static ssize_t timer_period_store(struct device *dev,
+				  struct device_attribute *attr,
+				  const char *buf, size_t len)
+{
+	struct iio_dev *indio_dev = dev_to_iio_dev(dev);
+	struct smi230gyro_data *data = iio_priv(indio_dev);
+
+	unsigned long long ns;
+
+	if (kstrtoull(buf, 10, &ns))
+		return -EINVAL;
+
+	if (ns == 0)
+		return -EINVAL;
+
+	data->timer_period = ktime_set(0, ns);
+
+	/* If running, restart timer with new period */
+	if (data->timer_enable) {
+		hrtimer_cancel(&data->timer);
+		hrtimer_start(&data->timer, data->timer_period,
+			      HRTIMER_MODE_REL);
+	}
+
+	return len;
+}
+
+static enum hrtimer_restart smi230gyro_timer_callback(struct hrtimer *t)
+{
+	struct smi230gyro_data *data =
+		container_of(t, struct smi230gyro_data, timer);
+
+	// u64 timestamp = ktime_get_ns();
+	// pr_info("timer_callback: %lld\n", timestamp);
+
+	iio_trigger_poll(data->trig);
+
+	/* Restart timer */
+	hrtimer_forward_now(t, data->timer_period);
+	return HRTIMER_RESTART;
+}
+
+static int smi230gyro_read_raw(struct iio_dev *indio_dev,
+			       struct iio_chan_spec const *chan, int *val,
+			       int *val2, long mask)
+{
+	int ret;
+	struct smi230gyro_data *data = iio_priv(indio_dev);
+	struct smi230_sensor_data gyro_val;
+
+	switch (mask) {
+	case IIO_CHAN_INFO_ENABLE:
+		ret = smi230gyro_get_enable(data, val);
+		if (ret)
+			return ret;
+		return IIO_VAL_INT;
+	case IIO_CHAN_INFO_RAW:
+		ret = smi230_gyro_get_data(data, &gyro_val);
+		if (ret)
+			return ret;
+		switch (chan->channel2) {
+		case IIO_MOD_X:
+			*val = gyro_val.x;
+			break;
+		case IIO_MOD_Y:
+			*val = gyro_val.y;
+			break;
+		case IIO_MOD_Z:
+			*val = gyro_val.z;
+			break;
+		}
+		return IIO_VAL_INT;
 #ifndef CONFIG_SMI230_DATA_SYNC
+	case IIO_CHAN_INFO_SAMP_FREQ:
+		ret = smi230gyro_get_sampling_frequency(data, val, val2);
+		if (ret)
+			return ret;
+		return IIO_VAL_INT;
+#endif
+	case IIO_CHAN_INFO_SCALE:
+		ret = regmap_read(data->regmap, SMI230_GYRO_RANGE_REG,
+				  &(data->cfg.range.value));
+		if (ret)
+			return ret;
+		switch (data->cfg.range.fields.range) {
+		case SMI230_GYRO_RANGE_125_DPS:
+			*val = 0;
+			*val2 = 3814697;
+			break;
+		case SMI230_GYRO_RANGE_250_DPS:
+			*val = 0;
+			*val2 = 7629395;
+			break;
+		case SMI230_GYRO_RANGE_500_DPS:
+			*val = 0;
+			*val2 = 15258789;
+			break;
+		case SMI230_GYRO_RANGE_1000_DPS:
+			*val = 0;
+			*val2 = 30517578;
+			break;
+		case SMI230_GYRO_RANGE_2000_DPS:
+			*val = 0;
+			*val2 = 61035156;
+			break;
+		default:
+			return -EINVAL;
+		}
+		return IIO_VAL_INT_PLUS_NANO;
+	}
+
+	return 0;
+}
+
+static int smi230gyro_write_raw(struct iio_dev *indio_dev,
+				struct iio_chan_spec const *chan, int val,
+				int val2, long mask)
+{
+	int ret;
+	struct smi230gyro_data *data = iio_priv(indio_dev);
+	switch (mask) {
+	case IIO_CHAN_INFO_ENABLE:
+		return smi230gyro_set_enable(data, val);
+#ifndef CONFIG_SMI230_DATA_SYNC
+	case IIO_CHAN_INFO_SAMP_FREQ:
+		if (iio_buffer_enabled(indio_dev))
+			return -1;
+		return smi230gyro_set_sampling_frequency(data, val, val2);
+#endif
+	case IIO_CHAN_INFO_SCALE:
+		if (val == 0 && val2 > 0) {
+			if (val2 >= 3804 && val2 <= 3824)
+				data->cfg.range.fields.range =
+					SMI230_GYRO_RANGE_125_DPS;
+			else if (val2 >= 7619 && val2 <= 7639)
+				data->cfg.range.fields.range =
+					SMI230_GYRO_RANGE_250_DPS;
+			else if (val2 >= 15158 && val2 <= 15358)
+				data->cfg.range.fields.range =
+					SMI230_GYRO_RANGE_500_DPS;
+			else if (val2 >= 30417 && val2 <= 30617)
+				data->cfg.range.fields.range =
+					SMI230_GYRO_RANGE_1000_DPS;
+			else if (val2 >= 60935 && val2 <= 61135)
+				data->cfg.range.fields.range =
+					SMI230_GYRO_RANGE_2000_DPS;
+			else {
+				dev_info(
+					data->dev,
+					"GYRO write_scale: val2=%d out of range\n",
+					val2);
+				return -EINVAL;
+			}
+		} else {
+			dev_info(
+				data->dev,
+				"GYRO write_scale: invalid val=%d or val2=%d\n",
+				val, val2);
+			return -EINVAL;
+		}
+
+		ret = smi230gyro_set_range(data, data->cfg.range.fields.range);
+		if (ret)
+			return ret;
+		msleep(SMI230_GYRO_POWER_MODE_CONFIG_DELAY);
+		break;
+
+	default:
+		return -EINVAL;
+	}
+	return 0;
+}
+
+static int en_val[] = { 0, 1, 2 };
+static int scale_val[] = { 0,	     3814697, 0,	7629395, 0,
+			   15258789, 0,	      30517578, 0,	 61035156 };
+static int freq_val[] = { 100, 200, 400, 1000, 2000, 2001, 101, 201 };
+
+static int smi230gyro_read_avail(struct iio_dev *indio_dev,
+				 struct iio_chan_spec const *chan,
+				 const int **vals, int *type, int *length,
+				 long mask)
+{
+	switch (mask) {
+	case IIO_CHAN_INFO_ENABLE:
+		*vals = en_val;
+		*length = 3;
+		*type = IIO_VAL_INT;
+		return IIO_AVAIL_LIST;
+	case IIO_CHAN_INFO_SCALE:
+		*vals = scale_val;
+		*length = 10;
+		*type = IIO_VAL_INT_PLUS_NANO;
+		return IIO_AVAIL_LIST;
+	case IIO_CHAN_INFO_SAMP_FREQ:
+		*vals = freq_val;
+		*length = 8;
+		*type = IIO_VAL_INT;
+		return IIO_AVAIL_LIST;
+	default:
+		return -EINVAL;
+	}
+}
+
+#ifndef CONFIG_SMI230_DATA_SYNC
+//Legeacy Interface, keep it for convenience
 static IIO_DEVICE_ATTR_RW(bw_odr, 0);
 #endif
+//Legeacy Interface, keep it for convenience
 static IIO_DEVICE_ATTR_RW(pwr, 0);
+//Legeacy Interface, keep it for convenience
 static IIO_DEVICE_ATTR_RW(range, 0);
 static IIO_DEVICE_ATTR_RW(fifo_wm_frame, 0);
 static IIO_DEVICE_ATTR_RO(reg_dump, 0);
 static IIO_DEVICE_ATTR_RO(self_test, 0);
+static IIO_DEVICE_ATTR_RW(timer_enable, 0);
+static IIO_DEVICE_ATTR_RW(timer_period, 0);
 
 static struct attribute *smi230gyro_basic_attrs[] = {
 #ifndef CONFIG_SMI230_DATA_SYNC
@@ -492,6 +859,8 @@ static struct attribute *smi230gyro_basic_attrs[] = {
 	&iio_dev_attr_fifo_wm_frame.dev_attr.attr,
 	&iio_dev_attr_reg_dump.dev_attr.attr,
 	&iio_dev_attr_self_test.dev_attr.attr,
+	&iio_dev_attr_timer_enable.dev_attr.attr,
+	&iio_dev_attr_timer_period.dev_attr.attr,
 	NULL,
 };
 
@@ -502,8 +871,29 @@ static const struct attribute_group smi230gyro_basic_attrs_group = {
 
 static const struct iio_info smi230gyro_info = {
 	.read_raw = smi230gyro_read_raw,
+	.write_raw = smi230gyro_write_raw,
+	.read_avail = smi230gyro_read_avail,
+	.hwfifo_set_watermark = smi230gyro_hwfifo_set_watermark,
 	.attrs = &smi230gyro_basic_attrs_group,
 };
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0)
+static int iio_device_claim_buffer_mode(struct iio_dev *indio_dev)
+{
+	mutex_lock(&indio_dev->mlock);
+
+	if (iio_buffer_enabled(indio_dev))
+		return 0;
+
+	mutex_unlock(&indio_dev->mlock);
+	return -EBUSY;
+}
+
+static void iio_device_release_buffer_mode(struct iio_dev *indio_dev)
+{
+	mutex_unlock(&indio_dev->mlock);
+}
+#endif
 
 static int smi230gyro_data_ready_handler(struct smi230gyro_data *data,
 					 struct iio_dev *indio_dev)
@@ -517,11 +907,9 @@ static int smi230gyro_data_ready_handler(struct smi230gyro_data *data,
 	if (indio_dev->active_scan_mask == NULL)
 		return 0;
 
-	mutex_lock(&data->lock);
 	timestamp = iio_get_time_ns(indio_dev);
 	ret = smi230_gyro_get_data(data, &gyro_val);
 	if (ret) {
-		mutex_unlock(&data->lock);
 		return ret;
 	}
 
@@ -539,6 +927,7 @@ static int smi230gyro_data_ready_handler(struct smi230gyro_data *data,
 				sample = gyro_val.z;
 				break;
 			default:
+
 				return -EINVAL;
 			}
 			data->buf[i++] = sample;
@@ -547,8 +936,6 @@ static int smi230gyro_data_ready_handler(struct smi230gyro_data *data,
 		iio_push_to_buffers_with_timestamp(indio_dev, data->buf,
 						   timestamp);
 	}
-
-	mutex_unlock(&data->lock);
 
 	return 0;
 }
@@ -594,7 +981,7 @@ static s64 smi230gyro_calc_sample_time_interval(struct smi230gyro_data *data,
 	s64 interval = 0, peroid;
 	if (data->last_timestamp != 0) {
 		peroid = data->current_timestamp - data->last_timestamp;
-
+		interval = div_s64(peroid, sample_count);
 	} else {
 		switch (data->cfg.bw_odr.fields.bw) {
 		case SMI230_GYRO_BW_32_ODR_100_HZ:
@@ -624,13 +1011,15 @@ static s64 smi230gyro_calc_sample_time_interval(struct smi230gyro_data *data,
 		default:
 			peroid = 0;
 		}
+		interval = peroid;
 	}
-	interval = div_s64(peroid, sample_count);
+
 	return interval;
 }
 
-static int smi230gyro_fifo_full_handler(struct smi230gyro_data *data,
-					struct iio_dev *indio_dev)
+static int __attribute__((unused))
+smi230gyro_fifo_full_handler(struct smi230gyro_data *data,
+			     struct iio_dev *indio_dev)
 {
 	int ret, i, sample_count;
 	u16 fifo_length_in_frames, fifo_length_in_bytes;
@@ -640,11 +1029,9 @@ static int smi230gyro_fifo_full_handler(struct smi230gyro_data *data,
 	if (indio_dev->active_scan_mask == NULL)
 		return 0;
 
-	mutex_lock(&data->lock);
 	ret = smi230gyro_get_fifo_length_in_frames(data,
 						   &fifo_length_in_frames);
 	if (ret) {
-		mutex_unlock(&data->lock);
 		return ret;
 	}
 
@@ -654,7 +1041,6 @@ static int smi230gyro_fifo_full_handler(struct smi230gyro_data *data,
 	ret = regmap_bulk_read(data->regmap, SMI230_GYRO_FIFO_DATA_ADDR,
 			       data->fifo_buf, fifo_length_in_bytes);
 	if (ret) {
-		mutex_unlock(&data->lock);
 		return ret;
 	}
 
@@ -665,7 +1051,11 @@ static int smi230gyro_fifo_full_handler(struct smi230gyro_data *data,
 
 	interval = smi230gyro_calc_sample_time_interval(data, sample_count);
 
-	if (!data->first_irq && (indio_dev->active_scan_mask != NULL)) {
+	ret = iio_device_claim_buffer_mode(indio_dev);
+	if (ret) {
+		return ret;
+	}
+	if (indio_dev->active_scan_mask != NULL) {
 		for (i = 0; i < sample_count; i++) {
 			int j = 0;
 			int chan = 0;
@@ -683,7 +1073,8 @@ static int smi230gyro_fifo_full_handler(struct smi230gyro_data *data,
 					sample = data->fifo_sample_buf[i].z;
 					break;
 				default:
-					mutex_unlock(&data->lock);
+					iio_device_release_buffer_mode(
+						indio_dev);
 					return -EINVAL;
 				}
 				data->buf[j++] = sample;
@@ -696,11 +1087,10 @@ static int smi230gyro_fifo_full_handler(struct smi230gyro_data *data,
 							   timestamp);
 		}
 	}
+	iio_device_release_buffer_mode(indio_dev);
 
-	data->first_irq = false;
 	data->last_timestamp = data->current_timestamp;
 
-	mutex_unlock(&data->lock);
 	return 0;
 }
 
@@ -716,12 +1106,9 @@ static int smi230gyro_fifo_wm_handler(struct smi230gyro_data *data,
 	if (indio_dev->active_scan_mask == NULL)
 		return 0;
 
-	mutex_lock(&data->lock);
-
 	ret = smi230gyro_get_fifo_length_in_frames(data,
 						   &fifo_length_in_frames);
 	if (ret) {
-		mutex_unlock(&data->lock);
 		return ret;
 	}
 
@@ -732,7 +1119,6 @@ static int smi230gyro_fifo_wm_handler(struct smi230gyro_data *data,
 		ret = regmap_bulk_read(data->regmap, SMI230_GYRO_FIFO_DATA_ADDR,
 				       data->fifo_buf, fifo_length_in_bytes);
 		if (ret) {
-			mutex_unlock(&data->lock);
 			return ret;
 		}
 
@@ -745,10 +1131,14 @@ static int smi230gyro_fifo_wm_handler(struct smi230gyro_data *data,
 		interval = smi230gyro_calc_sample_time_interval(data,
 								sample_count);
 
+		//protect buffer not to be disabled by user space
+		ret = iio_device_claim_buffer_mode(indio_dev);
+		if (ret) {
+			return ret;
+		}
 		//ignore first irq
 		//ignore fifo data from next irq
-		if ((!data->first_irq) && (!repeat) &&
-		    (sample_count >= data->cfg.fifo_wm_in_frame) &&
+		if ((!repeat) && (sample_count >= data->cfg.fifo_wm_in_frame) &&
 		    (indio_dev->active_scan_mask != NULL)) {
 			for (i = 0; i < sample_count; i++) {
 				int j = 0;
@@ -774,7 +1164,8 @@ static int smi230gyro_fifo_wm_handler(struct smi230gyro_data *data,
 								.z;
 						break;
 					default:
-						mutex_unlock(&data->lock);
+						iio_device_release_buffer_mode(
+							indio_dev);
 						return -EINVAL;
 					}
 					data->buf[j++] = sample;
@@ -787,18 +1178,17 @@ static int smi230gyro_fifo_wm_handler(struct smi230gyro_data *data,
 					indio_dev, data->buf, timestamp);
 			}
 		}
+		iio_device_release_buffer_mode(indio_dev);
 
-		data->first_irq = false;
 		repeat = true;
 		data->last_timestamp = data->current_timestamp;
 		ret = smi230gyro_get_fifo_length_in_frames(
 			data, &fifo_length_in_frames);
 		if (ret) {
-			mutex_unlock(&data->lock);
 			return ret;
 		}
 	}
-	mutex_unlock(&data->lock);
+
 	return 0;
 }
 
@@ -807,17 +1197,7 @@ static irqreturn_t smi230gyro_trigger_handler(int irq, void *p)
 	struct iio_poll_func *pf = p;
 	struct iio_dev *indio_dev = pf->indio_dev;
 	struct smi230gyro_data *data = iio_priv(indio_dev);
-
-	if (data->int_status1.fields.data_int) {
-		smi230gyro_data_ready_handler(data, indio_dev);
-	} else if (data->int_status1.fields.fifo_int) {
-		if (IS_ENABLED(CONFIG_SMI230_FIFO_WM)) {
-			smi230gyro_fifo_wm_handler(data, indio_dev);
-		} else if (IS_ENABLED(CONFIG_SMI230_FIFO_FULL)) {
-			smi230gyro_fifo_full_handler(data, indio_dev);
-		}
-	}
-
+	smi230gyro_data_ready_handler(data, indio_dev);
 	iio_trigger_notify_done(indio_dev->trig);
 	return IRQ_HANDLED;
 }
@@ -838,7 +1218,15 @@ static irqreturn_t smi230gyro_irq_thread_handler(int irq, void *private)
 		return -EIO;
 	data->int_status1.value = int_status1;
 
-	iio_trigger_poll(indio_dev->trig);
+	if (data->int_status1.fields.fifo_int)
+		smi230gyro_fifo_wm_handler(data, indio_dev);
+	else if (data->int_status1.fields.data_int) {
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 4, 0)
+		iio_trigger_poll_chained(data->trig);
+#else
+		iio_trigger_poll_nested(data->trig);
+#endif
+	}
 	return IRQ_HANDLED;
 }
 
@@ -878,13 +1266,6 @@ static int smi230gyro_config_interrupt_pin(struct smi230gyro_data *data,
 			if (ret)
 				return ret;
 
-			if (IS_ENABLED(CONFIG_SMI230_DATA_READY))
-				data->cfg.data_int_mapping.fields.int3_data = 1;
-			else if (IS_ENABLED(CONFIG_SMI230_FIFO_FULL))
-				data->cfg.data_int_mapping.fields.int3_fifo = 1;
-			else if (IS_ENABLED(CONFIG_SMI230_FIFO_WM))
-				data->cfg.data_int_mapping.fields.int3_fifo = 1;
-
 		} else if (IS_ENABLED(CONFIG_SMI230_GYRO_INT4)) {
 			data->cfg.int_conf.fields.int4_od =
 				SMI230_INT_MODE_PUSH_PULL;
@@ -894,20 +1275,7 @@ static int smi230gyro_config_interrupt_pin(struct smi230gyro_data *data,
 					   data->cfg.int_conf.value);
 			if (ret)
 				return ret;
-
-			if (IS_ENABLED(CONFIG_SMI230_DATA_READY))
-				data->cfg.data_int_mapping.fields.int4_data = 1;
-			else if (IS_ENABLED(CONFIG_SMI230_FIFO_FULL))
-				data->cfg.data_int_mapping.fields.int4_fifo = 1;
-			else if (IS_ENABLED(CONFIG_SMI230_FIFO_WM))
-				data->cfg.data_int_mapping.fields.int4_fifo = 1;
 		}
-
-		ret = regmap_write(data->regmap,
-				   SMI230_GYRO_INT3_INT4_IO_MAP_REG,
-				   data->cfg.data_int_mapping.value);
-		if (ret)
-			return ret;
 	}
 
 	return 0;
@@ -942,8 +1310,8 @@ static int smi230gyro_request_irq(struct smi230gyro_data *data,
 		ret = devm_request_threaded_irq(data->dev, irq,
 						smi230gyro_irq_handler,
 						smi230gyro_irq_thread_handler,
-						irq_type, indio_dev->name,
-						indio_dev);
+						irq_type | IRQF_ONESHOT,
+						indio_dev->name, indio_dev);
 
 		if (ret)
 			return dev_err_probe(data->dev, ret,
@@ -973,20 +1341,64 @@ static int smi230gyro_request_irq(struct smi230gyro_data *data,
 	}
 }
 
+static int smi230gyro_enable_fifo(struct smi230gyro_data *data, bool enable)
+{
+	int ret, val;
+
+	if (IS_ENABLED(CONFIG_SMI230_GYRO_INT3)) {
+		if (enable) {
+			data->cfg.data_int_mapping.fields.int3_fifo = 1;
+			data->cfg.data_int_mapping.fields.int3_data = 0;
+		} else {
+			data->cfg.data_int_mapping.fields.int3_fifo = 0;
+			data->cfg.data_int_mapping.fields.int3_data = 1;
+		}
+
+	} else if (IS_ENABLED(CONFIG_SMI230_GYRO_INT4)) {
+		if (enable) {
+			data->cfg.data_int_mapping.fields.int4_fifo = 1;
+			data->cfg.data_int_mapping.fields.int4_data = 0;
+		} else {
+			data->cfg.data_int_mapping.fields.int4_fifo = 0;
+			data->cfg.data_int_mapping.fields.int4_data = 1;
+		}
+	}
+
+	ret = regmap_write(data->regmap, SMI230_GYRO_INT3_INT4_IO_MAP_REG,
+			   data->cfg.data_int_mapping.value);
+	if (ret)
+		return ret;
+
+	if (enable)
+		data->last_timestamp = 0;
+
+	// set FIFO mode and clear the FIFO
+	data->cfg.fifo_config1.value = enable ? SMI230_GYRO_FIFO_MODE : 0;
+
+	ret = regmap_write(data->regmap, SMI230_GYRO_FIFO_CONFIG_1_ADDR,
+			   data->cfg.fifo_config1.value);
+	if (ret)
+		return ret;
+
+	//enable fifo
+	ret = regmap_read(data->regmap, SMI230_GYRO_INT_CTRL_REG, &val);
+	if (ret) {
+		return -EIO;
+	}
+	data->cfg.int_ctrl.value = val;
+
+	data->cfg.int_ctrl.fields.fifo_en = enable ? 1 : 0;
+	return regmap_write(data->regmap, SMI230_GYRO_INT_CTRL_REG,
+			    data->cfg.int_ctrl.value);
+}
+
 static int smi230gyro_config_fifo(struct smi230gyro_data *data)
 {
 	int ret;
 
-	if (IS_ENABLED(CONFIG_SMI230_FIFO_FULL)) {
-		ret = regmap_write(data->regmap, SMI230_GYRO_WM_INT_REG, 0x08);
-		if (ret)
-			return ret;
-
-	} else if (IS_ENABLED(CONFIG_SMI230_FIFO_WM)) {
-		ret = regmap_write(data->regmap, SMI230_GYRO_WM_INT_REG, 0x88);
-		if (ret)
-			return ret;
-	}
+	ret = regmap_write(data->regmap, SMI230_GYRO_WM_INT_REG, 0x88);
+	if (ret)
+		return ret;
 
 	return 0;
 }
@@ -1015,7 +1427,7 @@ static int smi230gyro_init(struct smi230gyro_data *data,
 	ret = smi230gyro_load_default_config(data);
 	if (ret)
 		return ret;
-	ret = smi230gyro_set_bw(data, SMI230_GYRO_BW_32_ODR_100_HZ);
+	ret = smi230gyro_set_bw(data, SMI230_GYRO_BW_12_ODR_100_HZ);
 	if (ret)
 		return ret;
 
@@ -1023,22 +1435,75 @@ static int smi230gyro_init(struct smi230gyro_data *data,
 	if (ret)
 		dev_info(data->dev, "request_irq was not success");
 
-	if (IS_ENABLED(CONFIG_SMI230_FIFO_FULL) ||
-	    IS_ENABLED(CONFIG_SMI230_FIFO_WM)) {
-		ret = smi230gyro_config_fifo(data);
-		if (ret)
-			return ret;
-	}
-	if (IS_ENABLED(CONFIG_SMI230_FIFO_WM)) {
-		ret = smi230gyro_set_fifo_wm(data, 10);
-		if (ret)
-			return ret;
-	}
+	ret = smi230gyro_config_fifo(data);
+	if (ret)
+		return ret;
+
+	ret = smi230gyro_set_fifo_wm(data, 10);
+	if (ret)
+		return ret;
 
 	ret = smi230gyro_set_power(data, SMI230_GYRO_PM_SUSPEND);
 	if (ret)
 		return ret;
 	return 0;
+}
+
+static int smi230gyro_buffer_postenable(struct iio_dev *indio_dev)
+{
+	struct smi230gyro_data *data = iio_priv(indio_dev);
+
+	if (iio_device_get_current_mode(indio_dev) == INDIO_BUFFER_TRIGGERED)
+		return 0;
+	dev_info(data->dev, "enable hw fifo\n");
+	return smi230gyro_enable_fifo(data, true);
+}
+
+static int smi230gyro_buffer_predisable(struct iio_dev *indio_dev)
+{
+	struct smi230gyro_data *data = iio_priv(indio_dev);
+
+	if (iio_device_get_current_mode(indio_dev) == INDIO_BUFFER_TRIGGERED)
+		return 0;
+	dev_info(data->dev, "disable hw fifo\n");
+	return smi230gyro_enable_fifo(data, false);
+}
+
+static ssize_t hwfifo_watermark_show(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	struct iio_dev *indio_dev = dev_to_iio_dev(dev);
+	struct smi230gyro_data *data = iio_priv(indio_dev);
+
+	return snprintf(buf, PAGE_SIZE, "%d\n", data->cfg.fifo_wm_in_frame);
+}
+
+static ssize_t hwfifo_fill_level_show(struct device *dev,
+				      struct device_attribute *attr, char *buf)
+{
+	int ret, fill_level;
+	u16 fifo_length_in_frames;
+	struct iio_dev *indio_dev = dev_to_iio_dev(dev);
+	struct smi230gyro_data *data = iio_priv(indio_dev);
+	ret = smi230gyro_get_fifo_length_in_frames(data,
+						   &fifo_length_in_frames);
+	if (ret)
+		return ret;
+	fill_level = fifo_length_in_frames;
+
+	return snprintf(buf, PAGE_SIZE, "%d\n", fill_level);
+}
+
+static ssize_t hwfifo_enabled_show(struct device *dev,
+				   struct device_attribute *attr, char *buf)
+{
+	struct iio_dev *indio_dev = dev_to_iio_dev(dev);
+	struct smi230gyro_data *data = iio_priv(indio_dev);
+
+	if (data->cfg.fifo_config1.value)
+		return sprintf(buf, "1\n");
+	else
+		return sprintf(buf, "0\n");
 }
 
 static int smi230gyro_set_trigger_state(struct iio_trigger *trig, bool enable)
@@ -1051,39 +1516,60 @@ static int smi230gyro_set_trigger_state(struct iio_trigger *trig, bool enable)
 	if (IS_ENABLED(CONFIG_SMI230_DATA_SYNC))
 		return 0;
 
-	data->first_irq = enable;
+	if (data->timer_enable) {
+		return 0;
+	}
+
 	ret = regmap_read(data->regmap, SMI230_GYRO_INT_CTRL_REG, &val);
 	if (ret) {
 		return -EIO;
 	}
 	data->cfg.int_ctrl.value = val;
 
-	if (IS_ENABLED(CONFIG_SMI230_DATA_READY)) {
-		data->cfg.int_ctrl.fields.data_en = enable ? 1 : 0;
-		ret = regmap_write(data->regmap, SMI230_GYRO_INT_CTRL_REG,
-				   data->cfg.int_ctrl.value);
-		if (ret) {
-			return -EIO;
-		}
-	} else if (IS_ENABLED(CONFIG_SMI230_FIFO_FULL) ||
-		   IS_ENABLED(CONFIG_SMI230_FIFO_WM)) {
-		data->cfg.int_ctrl.fields.fifo_en = enable ? 1 : 0;
-		ret = regmap_write(data->regmap, SMI230_GYRO_INT_CTRL_REG,
-				   data->cfg.int_ctrl.value);
-		if (ret)
-			return -EIO;
-
-		// set FIFO mode and clear the FIFO
-		data->cfg.fifo_config1.value = enable ? SMI230_GYRO_FIFO_MODE :
-							0;
-
-		ret = regmap_write(data->regmap, SMI230_GYRO_FIFO_CONFIG_1_ADDR,
-				   data->cfg.fifo_config1.value);
-		if (ret)
-			return ret;
+	data->cfg.int_ctrl.fields.data_en = enable ? 1 : 0;
+	ret = regmap_write(data->regmap, SMI230_GYRO_INT_CTRL_REG,
+			   data->cfg.int_ctrl.value);
+	if (ret) {
+		return -EIO;
 	}
+
+	if (IS_ENABLED(CONFIG_SMI230_GYRO_INT3)) {
+		data->cfg.data_int_mapping.fields.int3_data = 1;
+
+	} else if (IS_ENABLED(CONFIG_SMI230_GYRO_INT4)) {
+		data->cfg.data_int_mapping.fields.int4_data = 1;
+	}
+
+	ret = regmap_write(data->regmap, SMI230_GYRO_INT3_INT4_IO_MAP_REG,
+			   data->cfg.data_int_mapping.value);
 	return 0;
 }
+
+static IIO_DEVICE_ATTR_RO(hwfifo_watermark, 0);
+static IIO_DEVICE_ATTR_RO(hwfifo_enabled, 0);
+static IIO_DEVICE_ATTR_RO(hwfifo_fill_level, 0);
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0)
+static const struct attribute *smi230gyro_fifo_attributes[] = {
+	&iio_dev_attr_hwfifo_watermark.dev_attr.attr,
+	&iio_dev_attr_hwfifo_enabled.dev_attr.attr,
+	&iio_dev_attr_hwfifo_fill_level.dev_attr.attr,
+	NULL,
+};
+#else
+static const struct iio_dev_attr *smi230gyro_fifo_attributes[] = {
+	&iio_dev_attr_hwfifo_watermark,
+	&iio_dev_attr_hwfifo_enabled,
+	&iio_dev_attr_hwfifo_fill_level,
+	NULL,
+};
+#endif
+
+static const struct iio_buffer_setup_ops smi230gyro_buffer_ops = {
+	.postenable = smi230gyro_buffer_postenable,
+	.predisable = smi230gyro_buffer_predisable,
+};
+
 static const struct iio_trigger_ops smi230gyro_trigger_ops = {
 	.set_trigger_state = &smi230gyro_set_trigger_state,
 };
@@ -1103,7 +1589,6 @@ int smi230gyro_core_probe(struct device *dev, struct regmap *regmap)
 	drv_data = data;
 	data->dev = dev;
 	data->regmap = regmap;
-	mutex_init(&data->lock);
 
 	ret = regmap_read(data->regmap, SMI230_GYRO_CHIP_ID_REG, &chip_id);
 	if (ret)
@@ -1115,28 +1600,43 @@ int smi230gyro_core_probe(struct device *dev, struct regmap *regmap)
 	indio_dev->channels = smi230gyro_channels;
 	indio_dev->num_channels = ARRAY_SIZE(smi230gyro_channels);
 	indio_dev->name = "smi230gyro";
-	indio_dev->modes = INDIO_DIRECT_MODE | INDIO_BUFFER_TRIGGERED;
+	indio_dev->modes = INDIO_DIRECT_MODE | INDIO_BUFFER_SOFTWARE;
 	indio_dev->info = &smi230gyro_info;
+
 	data->trig = devm_iio_trigger_alloc(dev, "%s-trigger", indio_dev->name);
 	if (data->trig == NULL)
 		return -ENOMEM;
-
-	indio_dev->trig = data->trig;
-	indio_dev->trig->ops = &smi230gyro_trigger_ops;
-	iio_trigger_set_drvdata(indio_dev->trig, indio_dev);
+	data->trig->ops = &smi230gyro_trigger_ops;
+	iio_trigger_set_drvdata(data->trig, indio_dev);
+	ret = devm_iio_trigger_register(dev, data->trig);
+	if (ret) {
+		return dev_err_probe(dev, ret, "Failed to register trigger");
+	}
+	indio_dev->trig = iio_trigger_get(data->trig);
 
 	ret = smi230gyro_init(data, indio_dev);
 	if (ret)
 		return dev_err_probe(dev, ret, "Init IIO GYRO device failed\n");
 
-	ret = devm_iio_trigger_register(dev, indio_dev->trig);
-	if (ret) {
-		return dev_err_probe(dev, ret, "Failed to register trigger");
-	}
+	//timer_period == 10ms
+	data->timer_period = 10000000;
+	data->timer_enable = false;
+	hrtimer_init(&data->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	data->timer.function = smi230gyro_timer_callback;
 
-	ret = devm_iio_triggered_buffer_setup(dev, indio_dev,
-					      iio_pollfunc_store_time,
-					      smi230gyro_trigger_handler, NULL);
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 16, 0)
+	ret = devm_iio_triggered_buffer_setup_ext(dev, indio_dev,
+						  iio_pollfunc_store_time,
+						  smi230gyro_trigger_handler,
+						  &smi230gyro_buffer_ops,
+						  smi230gyro_fifo_attributes);
+#else
+	ret = devm_iio_triggered_buffer_setup_ext(
+		dev, indio_dev, iio_pollfunc_store_time,
+		smi230gyro_trigger_handler, IIO_BUFFER_DIRECTION_IN,
+		&smi230gyro_buffer_ops, smi230gyro_fifo_attributes);
+#endif
+
 	if (ret)
 		return dev_err_probe(dev, ret,
 				     "Setup triggered buffer failed\n");
@@ -1148,8 +1648,10 @@ int smi230gyro_core_probe(struct device *dev, struct regmap *regmap)
 	return 0;
 }
 
-int smi230gyro_core_remove(struct device *dev)
+int smi230gyro_core_remove(struct iio_dev *indio_dev)
 {
+	struct smi230gyro_data *data = iio_priv(indio_dev);
+	hrtimer_cancel(&(data->timer));
 	return 0;
 }
 

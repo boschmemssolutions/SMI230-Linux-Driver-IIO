@@ -4,7 +4,7 @@
  * redistributing this file, you may do so under either license.
  *
  * GPL LICENSE
- * Copyright (c) 2023 Robert Bosch GmbH. All rights reserved.
+ * Copyright (c) 2023,2025,2026 Robert Bosch GmbH. All rights reserved.
  *
  * This file is free software licensed under the terms of version 2
  * of the GNU General Public License, available from the file LICENSE-GPL
@@ -98,14 +98,14 @@ static int smi230acc_spi_probe(struct spi_device *spi)
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
 static void smi230acc_spi_remove(struct spi_device *spi)
 {
-	struct device *dev = &spi->dev;
-	smi230acc_core_remove(dev);
+	struct iio_dev *indio_dev = spi_get_drvdata(spi);
+	smi230acc_core_remove(indio_dev);
 }
 #else
 static int smi230acc_spi_remove(struct spi_device *spi)
 {
-	struct device *dev = &spi->dev;
-	return smi230acc_core_remove(dev);
+	struct iio_dev *indio_dev = spi_get_drvdata(spi);
+	return smi230acc_core_remove(indio_dev);
 }
 #endif
 
@@ -166,14 +166,14 @@ static int smi230gyro_spi_probe(struct spi_device *spi)
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
 static void smi230gyro_spi_remove(struct spi_device *spi)
 {
-	struct device *dev = &spi->dev;
-	smi230gyro_core_remove(dev);
+	struct iio_dev *indio_dev = spi_get_drvdata(spi);
+	smi230gyro_core_remove(indio_dev);
 }
 #else
 static int smi230gyro_spi_remove(struct spi_device *spi)
 {
-	struct device *dev = &spi->dev;
-	return smi230gyro_core_remove(dev);
+	struct iio_dev *indio_dev = spi_get_drvdata(spi);
+	return smi230gyro_core_remove(indio_dev);
 }
 #endif
 

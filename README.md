@@ -12,7 +12,7 @@ The SMI230 is a combined triaxial accelerometer (ACC) and triaxial gyroscope (GY
 
 ## Documentation <a name=Doc></a>
 
-https://boschmemssolutions.github.io/iio/bosch_smi230_IIO.html
+See [Integration Guide](doc/IntegrationGuide.md)
 
 ## License <a name=License></a>
 

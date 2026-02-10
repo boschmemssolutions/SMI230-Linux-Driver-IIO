@@ -4,14 +4,14 @@
  * redistributing this file, you may do so under either license.
  *
  * GPL LICENSE
- * Copyright (c) 2023 Robert Bosch GmbH. All rights reserved.
+ * Copyright (c) 2026 Robert Bosch GmbH. All rights reserved.
  *
  * This file is free software licensed under the terms of version 2
  * of the GNU General Public License, available from the file LICENSE-GPL
  * in the main directory of this source tree.
  *
  * BSD LICENSE
- * Copyright (c) 2023 Robert Bosch GmbH. All rights reserved.
+ * Copyright (c) 2023,2025 Robert Bosch GmbH. All rights reserved.
  *
  * BSD-3-Clause
  *
@@ -52,7 +52,8 @@
 #include <linux/device.h>
 #include <linux/iio/iio.h>
 #include <linux/regmap.h>
-#include <linux/mutex.h>
+#include <linux/hrtimer.h>
+#include <linux/ktime.h>
 
 #define SMI230_ACC_CHIP_ID_REG 0x00
 #define SMI230_ACC_ERR_REG 0x02
@@ -100,6 +101,7 @@
 #define SMI230_ACC_FEATURE_CFG_REG 0x5E
 #define SMI230_ACC_DATA_READY_INT 0x80
 #define SMI230_ACC_POWER_MODE_CONFIG_DELAY 30
+#define SMI230_ACC_ODR_CHANGE_CONFIG_DELAY 30
 #define SMI230_ACC_BW_OSR4 0x00
 #define SMI230_ACC_BW_OSR2 0x01
 #define SMI230_ACC_BW_NORMAL 0x02
@@ -133,9 +135,10 @@
 #define SMI230_ACC_INTB_DISABLE 0x00
 #define SMI230_ACC_INTB_ENABLE 0x02
 
+#define SMI230_ACC_STREAM_MODE 0x00
 #define SMI230_ACC_FIFO_MODE 0x01
 #define SMI230_ACC_MAX_FIFO_BYTES 1024
-#define SMI230_ACC_MAX_FIFO_FRAME 147
+#define SMI230_ACC_MAX_FIFO_FRAME 98
 #define SMI230_ACC_FIFO_FRAME_LENGTH 7
 #define SMI230_ACC_FIFO_WTM_0_ADDR 0x46
 #define SMI230_ACC_FIFO_DATA_LENGTH 0x02
@@ -193,7 +196,7 @@
 // 0x4C instead 0x40 to fix FIFO Data Inconsistency
 #define SMI230_GYRO_FIFO_MODE 0x4c
 
-#define SMI230_GYRO_MAX_FIFO_FRAME 100
+#define SMI230_GYRO_MAX_FIFO_FRAME 98
 #define SMI230_GYRO_MAX_FIFO_BYTES \
 	(SMI230_GYRO_MAX_FIFO_FRAME * SMI230_GYRO_FIFO_FRAME_LENGTH)
 
@@ -225,6 +228,7 @@
 #define SMI230_GYRO_MAP_DRDY_TO_BOTH_INT3_INT4 0x81
 #define SMI230_GYRO_MAP_FIFO_TO_BOTH_INT3_INT4 0x24
 #define SMI230_GYRO_POWER_MODE_CONFIG_DELAY 30
+#define SMI230_GYRO_ODR_CHANGE_CONFIG_DELAY 30
 #define SMI230_GYRO_RANGE_MASK 0x07
 #define SMI230_GYRO_BW_MASK 0x0F
 #define SMI230_GYRO_POWER_MASK 0xA0
@@ -526,8 +530,9 @@ struct smi230acc_data {
 	s64 current_timestamp;
 	s64 last_timestamp;
 	s64 last_data_sync_timestamp;
-	bool first_irq;
-	struct mutex lock;
+	struct hrtimer timer;
+	bool timer_enable;
+	ktime_t timer_period;
 	u8 fifo_buf[SMI230_ACC_MAX_FIFO_BYTES];
 	struct smi230_sensor_data fifo_sample_buf[SMI230_GYRO_MAX_FIFO_FRAME];
 	/*
@@ -640,9 +645,10 @@ struct smi230gyro_data {
 	struct smi230gyro_cfg cfg;
 	s64 current_timestamp;
 	s64 last_timestamp;
-	bool first_irq;
 	union smi230gyro_int_status1 int_status1;
-	struct mutex lock;
+	struct hrtimer timer;
+	bool timer_enable;
+	ktime_t timer_period;
 	u8 fifo_buf[SMI230_GYRO_MAX_FIFO_BYTES];
 	struct smi230_sensor_data fifo_sample_buf[SMI230_ACC_MAX_FIFO_FRAME];
 	/*
@@ -656,7 +662,7 @@ struct smi230gyro_data {
 
 int smi230acc_core_probe(struct device *dev, struct regmap *regmap);
 
-int smi230acc_core_remove(struct device *dev);
+int smi230acc_core_remove(struct iio_dev *indio_dev);
 
 int smi230acc_core_suspend(struct device *dev);
 
@@ -664,7 +670,7 @@ int smi230acc_core_resume(struct device *dev);
 
 int smi230gyro_core_probe(struct device *dev, struct regmap *regmap);
 
-int smi230gyro_core_remove(struct device *dev);
+int smi230gyro_core_remove(struct iio_dev *indio_dev);
 
 int smi230gyro_core_suspend(struct device *dev);
 

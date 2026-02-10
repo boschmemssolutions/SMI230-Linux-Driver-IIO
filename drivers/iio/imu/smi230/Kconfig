@@ -24,25 +24,10 @@ choice
 		select REGMAP_I2C
 endchoice
 
-choice
-	prompt "Select interrupt operation mode"
-	help
-	  Note: data-ready, fifo-full and fifo-wm are not supported at the same time, that is to say:
-	  Choose one of the three operation modes to build the driver.
-	default SMI230_DATA_READY
-
-	config SMI230_DATA_READY
-		bool "Enable data-ready interrupt"
 		
-	config SMI230_FIFO_FULL
-		bool "Enable fifo-full interrupt"
+config SMI230_DATA_SYNC
+	bool "Enable data-sync interrupt"	
 
-	config SMI230_FIFO_WM
-		bool "Enable fifo-wm interrupt"
-
-	config SMI230_DATA_SYNC
-		bool "Enable data-sync interrupt"	
-endchoice
 
 choice
 	prompt "Select ACC interrupt ouput pin"
