@@ -1,3 +1,5 @@
+# Parts of this file are created by GenAI by using GitHub Copilot.
+
 config SMI230
 	tristate "Bosch Sensor SMI230 Inertial Measurement Unit"
 	depends on (I2C || SPI)
@@ -69,7 +71,7 @@ choice
     config SMI230_INT_FEATURE_ON
 		bool "activate interrupt features"
 		help
-	 	  This maps the FW interrupt to int2
+		  This maps the FW interrupt to the ACC interrupt pin
 
     config SMI230_INT_FEATURE_OFF
 		bool "deactivate interrupt features"

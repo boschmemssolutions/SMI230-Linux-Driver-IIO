@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause OR GPL-2.0 */
 /**
+ * Parts of this file are created by GenAI by using GitHub Copilot.
+ *
  * This file is provided under a dual BSD/GPLv2 license.  When using or
  * redistributing this file, you may do so under either license.
  *
@@ -11,7 +13,7 @@
  * in the main directory of this source tree.
  *
  * BSD LICENSE
- * Copyright (c) 2023 Robert Bosch GmbH. All rights reserved.
+ * Copyright (c) 2023,2025,2026 Robert Bosch GmbH. All rights reserved.
  *
  * BSD-3-Clause
  *
@@ -95,20 +97,6 @@ static int smi230acc_spi_probe(struct spi_device *spi)
 	return smi230acc_core_probe(&spi->dev, regmap);
 }
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
-static void smi230acc_spi_remove(struct spi_device *spi)
-{
-	struct iio_dev *indio_dev = spi_get_drvdata(spi);
-	smi230acc_core_remove(indio_dev);
-}
-#else
-static int smi230acc_spi_remove(struct spi_device *spi)
-{
-	struct iio_dev *indio_dev = spi_get_drvdata(spi);
-	return smi230acc_core_remove(indio_dev);
-}
-#endif
-
 static int __maybe_unused smi230acc_spi_suspend(struct device *dev)
 {
 	return smi230acc_core_suspend(dev);
@@ -134,7 +122,6 @@ MODULE_DEVICE_TABLE(of, smi230acc_of_match);
 
 static struct spi_driver smi230acc_spi_driver = {
 	.probe = smi230acc_spi_probe,
-	.remove = smi230acc_spi_remove,
 	.id_table = smi230acc_spi_id,
 	.driver = {
 		.of_match_table = smi230acc_of_match,
@@ -163,20 +150,6 @@ static int smi230gyro_spi_probe(struct spi_device *spi)
 	return smi230gyro_core_probe(&spi->dev, regmap);
 }
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
-static void smi230gyro_spi_remove(struct spi_device *spi)
-{
-	struct iio_dev *indio_dev = spi_get_drvdata(spi);
-	smi230gyro_core_remove(indio_dev);
-}
-#else
-static int smi230gyro_spi_remove(struct spi_device *spi)
-{
-	struct iio_dev *indio_dev = spi_get_drvdata(spi);
-	return smi230gyro_core_remove(indio_dev);
-}
-#endif
-
 static int __maybe_unused smi230gyro_spi_suspend(struct device *dev)
 {
 	return smi230gyro_core_suspend(dev);
@@ -203,7 +176,6 @@ MODULE_DEVICE_TABLE(of, smi230gyro_of_match);
 
 static struct spi_driver smi230gyro_spi_driver = {
 	.probe = smi230gyro_spi_probe,
-	.remove = smi230gyro_spi_remove,
 	.id_table = smi230gyro_spi_id,
 	.driver = {
 		.of_match_table = smi230gyro_of_match,

@@ -11,14 +11,14 @@ work.
 
 This means, the Software is merely an experimental software, not tested in the
 field and only intended for inspiration for further development and testing.
-The Software is specifically designed for the use with Bosch sensor SMI240 by
+The Software is specifically designed for the use with Bosch sensor SMI230 by
 personnel who have special experience and training. Do not use this Software if
 you do not have the proper experience or training. The Software was not designed
 for use in ASIL-classified use cases, no Safety concept was considered during
 development and no Safety analyses have been performed on the Software.
 The Software shall only be used for the intended use and within the target
 markets as defined in the respective technical customer documentation of the
-SMI240 of Robert Bosch GmbH, but only for non-Safety use, including but not
+SMI230 of Robert Bosch GmbH, but only for non-Safety use, including but not
 limited to ISO26262:2018 use.
 
 Liability:
